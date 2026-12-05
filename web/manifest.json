@@ -11,7 +11,7 @@
 
   "action": {
     "default_title": "Find em!",
-    "default_icon": "./img/icon_128.png",
+    "default_icon": "img/icon_128.png",
     "default_popup": "popup.html"
   },
 
@@ -41,8 +41,8 @@
   ],
 
   "icons": {
-	  "16": "./img/icon_16.png",
-	  "48": "./img/icon_48.png",
-	  "128": "./img/icon_128.png"
+	  "16": "img/icon_16.png",
+	  "48": "img/icon_48.png",
+	  "128": "img/icon_128.png"
   }
 }
