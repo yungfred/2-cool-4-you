@@ -1,13 +1,26 @@
 // content script
 console.log("cs loaded");
 
-/* searches for userID in DOM */
+/* searches for the logged in userID (cookie first, then DOM) */
 function getUserID() {
+  const cookie = document.cookie.match(/(?:^|;\s*)ds_user_id=(\d+)/);
+  if (cookie) {
+    return cookie[1];
+  }
   const fullHtml = document.documentElement.outerHTML;
-  const regex = "(?<=viewerId\\\\\":\\\\\")\\d+";
-  console.log(regex);
-  const matches = fullHtml.match(regex);
-  return matches[0];
+  const patterns = [
+    /viewerId\\":\\"(\d+)/,
+    /"viewerId":"(\d+)"/,
+    /"viewer_id":"(\d+)"/
+  ];
+  for (const re of patterns) {
+    const m = fullHtml.match(re);
+    if (m) {
+      return m[1];
+    }
+  }
+  console.warn("2cool4you: could not find userID");
+  return null;
 }
 
 // activiate icon on cs loading

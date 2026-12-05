@@ -4,8 +4,6 @@ chrome.runtime.onMessage.addListener(handleMessage);
 chrome.runtime.onStartup.addListener(chrome.action.disable);
 chrome.runtime.onInstalled.addListener(() => chrome.action.disable());
 
-const FOLLOWING_HASH = '58712303d941c6855d4e888c5f0cd22f';
-const FOLLOWERS_HASH = '37479f2b8209594dde7facb0d904896a';
 const MAX_USERS = 5000;
 
 importScripts('js-libs/ExtPay.js');
@@ -56,58 +54,64 @@ function handleMessage(message, sender, sendResponse) {
   return true;
 }
 
-function instaQuery(userid, query_hash, users, after){
+const IG_APP_ID = '936619743392459';
 
-  var params = {
-    id: userid,
-    first: 50
-  };
-
-  if(after !== null){
-    params.after = after;
+// Instagram retired the graphql query_hash endpoints; use the web API v1 instead.
+async function instaQuery(userid, kind, users, maxId){
+  const params = new URLSearchParams({count: '50'});
+  if(maxId){
+    params.set('max_id', maxId);
   }
-
-  var req_url = 'https://www.instagram.com/graphql/query/?query_hash=' + 
-    query_hash + '&variables=' + encodeURI(JSON.stringify(params));
+  const req_url = `https://www.instagram.com/api/v1/friendships/${userid}/${kind}/?${params}`;
   console.log(req_url);
 
-  var fetchResponsePromise = fetch(req_url, {method: "GET"});
-
-  return fetchResponsePromise
-    .then(response => response.json())
-    .then(async response => {
-      console.log(response);
-
-      if(response.status === "fail"){
-        return Promise.reject({msg: "Too many request, please try again later."});
-      }
-
-      if(response.data.user.edge_follow?.count >= MAX_USERS){
-        return Promise.reject({msg: "You are following too many accounts."});
-      }
-      if(response.data.user.edge_followed_by?.count >= MAX_USERS){
-        return Promise.reject({msg: "You have too many followers."});
-      }
-      
-      var ptr;
-      if(query_hash === FOLLOWING_HASH){
-        ptr = response.data.user.edge_follow;
-        } else {
-        ptr = response.data.user.edge_followed_by;
-      }
-
-      var user_nodes = ptr.edges;
-      for(var i=0; i<user_nodes.length; i++){
-        var user = user_nodes[i].node;
-        users.push(user);
-      }
-      var pageinfo = ptr.page_info;
-
-      if(pageinfo.has_next_page){
-        await instaQuery(userid, query_hash, users, pageinfo.end_cursor);
-      }
-      return users;
+  const response = await fetch(req_url, {
+    method: "GET",
+    credentials: "include",
+    headers: {"X-IG-App-ID": IG_APP_ID}
   });
+
+  if(response.status === 429){
+    throw {msg: "Too many requests, please try again later."};
+  }
+  if(response.status === 401 || response.status === 403){
+    throw {msg: "Please log in to Instagram and reload the Instagram tab."};
+  }
+
+  let data;
+  try {
+    data = await response.json();
+  } catch(e) {
+    throw {msg: "Instagram returned an unexpected response (HTTP " + response.status + "). Please reload the Instagram tab and try again."};
+  }
+  console.log(data);
+
+  if(data.status === "fail" || !Array.isArray(data.users)){
+    throw {msg: data.message || "Too many requests, please try again later."};
+  }
+
+  for(const u of data.users){
+    const id = String(u.pk_id ?? u.pk ?? u.id);
+    if(users.some(existing => existing.id === id)){
+      continue; // pages can overlap
+    }
+    users.push({
+      id: id,
+      username: u.username,
+      full_name: u.full_name,
+      is_verified: u.is_verified,
+      profile_pic_url: u.profile_pic_url
+    });
+  }
+
+  if(users.length >= MAX_USERS){
+    throw {msg: kind === 'following' ? "You are following too many accounts." : "You have too many followers."};
+  }
+
+  if(data.next_max_id){
+    return instaQuery(userid, kind, users, data.next_max_id);
+  }
+  return users;
 }
 
 
@@ -116,8 +120,8 @@ function getUserid(){
     chrome.storage.local.get(['userid'], function(result) {
       var userid = result.userid;
 
-      if(userid === undefined){
-        reject({msg: "userid is undefined"});
+      if(!userid){
+        reject({msg: "Could not detect your Instagram account. Please open instagram.com while logged in and reload the tab."});
       } else {
         console.info("userid is " + userid);
         resolve(userid);
@@ -182,8 +186,8 @@ function filterUsers(following, followers){
 
 function refreshUsers(userid){
   return Promise.all([
-    instaQuery(userid, FOLLOWING_HASH, [], null),
-    instaQuery(userid, FOLLOWERS_HASH, [], null),
+    instaQuery(userid, 'following', [], null),
+    instaQuery(userid, 'followers', [], null),
     removeUsers()
   ]).then(async result => {
     console.log("fetched data:");
@@ -229,9 +233,9 @@ function loadUsers(){
   }).catch(function(error){
     console.info("something went wrong: ");
     console.info(error);
-    if(error.msg){
-      chrome.runtime.sendMessage({target: "ps", error: error});
-    }
+    // always notify the popup, otherwise it keeps spinning forever
+    const msg = (error && error.msg) || "Something went wrong, please reload the Instagram tab and try again.";
+    chrome.runtime.sendMessage({target: "ps", error: {msg: msg}}).catch(() => {});
   });
 }
 
@@ -243,6 +247,7 @@ const toDataURL = url => fetch(url)
     reader.onerror = reject
     reader.readAsDataURL(blob)
   }))
+  .catch(() => url) // fall back to the plain url if the picture cannot be fetched
 
 
 // unfollow: POST to https://www.instagram.com/web/friendships/1234/unfollow/
